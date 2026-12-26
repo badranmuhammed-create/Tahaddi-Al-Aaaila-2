@@ -1,0 +1,287 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>تحدّي العائلة</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"></head><body>
+<main id="app" class="phone"></main>
+<div id="overlay" hidden></div>
+<script src="/common.js"></script>
+<script>
+let token, name = '';
+try { token = localStorage.quizToken; name = localStorage.quizName || ''; } catch {}
+token ||= Math.random().toString(36).slice(2) + Date.now().toString(36);
+try { localStorage.quizToken = token; } catch {}
+
+let M, S, me, panel = '', holdT = 0, stamped = false, key = '', deadline = 0, shownQ = 0, shownAt = 0, passing = false, team = 0;
+let rec = null, heard = '', alts = [], recQ = 0, underfire = null, code = '', codeQ = 0, listening = false, spoken = '';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+let lastPhase = '';
+const join = () => net.send({ t: 'join', token, name, team });
+const net = connect(() => { key = ''; join(); }, m => {
+  if (m.t === 'info') return joinScreen(m);
+  if (m.t === 'fire') return onFire(m);
+  if (m.t === 'react') return floatEmoji(m.e, m.name);
+  if (m.t === 'news') { if (m.mine && m.kind !== 'bomb') navigator.vibrate?.(200); return newsBanner(m); }
+  M = m; S = m.state; me = S.players.find(p => p.id === m.me);
+  deadline = performance.now() + S.remaining;
+  if (S.phase === 'reveal' && lastPhase !== 'reveal' && S.note.includes(me.name) && S.note.includes('🪙')) { coinRain(); sfx.coin(); }
+  lastPhase = S.phase;
+  if (S.question && shownQ !== S.qid) { shownQ = S.qid; shownAt = performance.now(); passing = false; navigator.vibrate?.(80); }
+  if (S.turn?.pid !== M.me || S.phase !== 'turn') { passing = false; stopRec(true); calm(); }
+  if (codeQ !== S.qid) { codeQ = S.qid; code = ''; }
+  render();
+});
+
+function joinScreen(m) {
+  key = '';
+  if (m.retry) { $('#app').innerHTML = `<div class="card"><h1>${esc(m.error)}</h1></div>`; setTimeout(join, 2000); return; }
+  if ($('#name') && !m.error) return;
+  const teams = m.mode === 'teams';
+  $('#app').innerHTML = `<img class="logo-img" src="/logo.svg" alt="تحدّي العائلة"><form class="card stack" id="f">
+    ${m.error ? `<b style="color:#c0184a">${esc(m.error)}</b>` : ''}
+    <input id="name" maxlength="16" placeholder="اكتب اسمك" value="${esc(name)}" required>
+    ${teams ? `<select id="team">${m.teams.map((t, i) => `<option value="${i}">${t}</option>`).join('')}</select>` : ''}
+    <button class="btn big">دخول ▶</button></form>`;
+  $('#f').onsubmit = e => {
+    e.preventDefault(); unlockAudio();
+    name = $('#name').value.trim(); team = teams ? +$('#team').value : 0;
+    try { localStorage.quizName = name; } catch {}
+    join();
+  };
+}
+
+const ready = () => { unlockAudio(); net.send({ t: 'ready' }); };
+const buzz = () => { navigator.vibrate?.(150); net.send({ t: 'buzz', qid: S.qid, rt: performance.now() - shownAt }); };
+const aid = (type, to) => { passing = false; net.send({ t: 'aid', type, to }); };
+const answer = (text, list, cell) => net.send({ t: 'answer', qid: S.qid, text, alts: list, cell });
+const react = e => net.send({ t: 'react', e });
+const isList = () => ['names', 'logos'].includes(S.question?.kind);
+// إطلاق النار
+const shoot = () => net.send({ t: 'shoot', qid: S.qid });
+function onFire(m) {
+  if (!m.mine) { barrage(900); return; } // المهاجم يرى طلقاته
+  calm();
+  const stop = barrage(m.ms);
+  document.body.classList.add('underfire');
+  // الزر يقفز تحت النار، ومن يصيبه بمهارة يوقف الرشاش
+  const move = setInterval(dodge, 520);
+  const end = setTimeout(calm, m.ms);
+  underfire = { by: m.by, stop, move, end };
+  dodge(); warn();
+}
+function target() { return $('#mic') || $('#tf button'); }
+function dodge() {
+  const b = target();
+  if (!b) return;
+  b.classList.add('dodge');
+  b.style.left = 5 + Math.random() * 55 + 'vw';
+  b.style.top = 15 + Math.random() * 65 + 'vh';
+}
+function warn() {
+  let w = $('#warn');
+  if (!w) { w = document.createElement('div'); w.id = 'warn'; document.body.append(w); }
+  w.textContent = `⚠️ ${underfire.by} يطلق عليك النار! ${target() ? 'اصطَد الزر!' : 'ركّز!'}`;
+}
+function calm() {
+  if (!underfire) return;
+  underfire.stop(); clearInterval(underfire.move); clearTimeout(underfire.end); underfire = null;
+  document.body.classList.remove('underfire'); $('#warn')?.remove();
+  const b = target(); if (b) { b.classList.remove('dodge'); b.style.left = b.style.top = ''; }
+}
+// لمس الزر يثبّته حتى تكتمل الضغطة
+addEventListener('pointerdown', e => { if (underfire && e.target === target()) clearInterval(underfire.move); });
+
+// لوحة أرقام الشيفرة
+function keypad() {
+  return `<div class="slots" dir="ltr">${Array.from({ length: 6 }, (_, i) => `<span>${code[i] ?? ''}</span>`).join('')}</div>
+    <div class="keypad" dir="ltr">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '⌫', 0, '✔'].map(k => `<button class="btn ghost" onclick="press('${k}')" ${k === '✔' && code.length < 6 ? 'disabled' : ''}>${k}</button>`).join('')}</div>`;
+}
+function press(k) {
+  if (k === '✔') return code.length === 6 && answer(code);
+  code = k === '⌫' ? code.slice(0, -1) : (code + k).slice(0, 6);
+  key = ''; render();
+}
+
+// نوافذ الترتيب والمتجر والتحالف
+const P_ = id => S.players.find(p => p.id === id);
+function openPanel(p) { panel = panel === p ? '' : p; drawPanel(); }
+const buy = item => { sfx.coin(); net.send({ t: 'buy', item }); };
+const social = (t, to, ok) => net.send({ t, to, ok });
+let betraySure = false;
+function betray() {
+  if (!betraySure) { betraySure = true; drawPanel(); setTimeout(() => { betraySure = false; drawPanel(); }, 3000); return; }
+  betraySure = false; social('betray');
+}
+function drawPanel() {
+  const o = $('#overlay'); o.hidden = !panel;
+  if (!panel || !me) return;
+  const between = S.phase === 'reveal' || S.phase === 'lobby';
+  let h = '';
+  if (panel === 'rank') {
+    const list = standings(S);
+    h = `<h2>🏆 الترتيب</h2>` + list.map(x => `<div class="rank ${x.ids.includes(me.id) ? 'mine' : ''}"><span>${medal(rankNo(list, x))}</span><span class="grow">${x.icon} ${esc(x.name)}</span><b><bdi dir="ltr">${x.score}</bdi></b></div>`).join('');
+  } else if (panel === 'shop') {
+    const item = (k, icon, title, desc, have) => `<div class="item"><span class="ico">${icon}</span><span class="grow"><b>${title}</b><br><small>${desc} · لديك: ${have}</small></span>
+      <button class="btn small" ${me.coins >= S.prices[k] && !(k === 'shield' && me.shield) ? '' : 'disabled'} onclick="buy('${k}')">🪙 ${S.prices[k]}</button></div>`;
+    h = `<h2>🛒 المتجر</h2><div class="pill">رصيدك 🪙 ${me.coins}</div>` + item('ammo', '🎯', 'ذخيرة رشاش', 'تعيق من يجيب', me.bullets)
+      + (S.teams.length ? '' : item('bomb', '💣', 'قنبلة', 'تفكك تحالفاً', me.bombs)) + item('shield', '🛡️', 'درع', 'يصد رصاصة أو قنبلة', me.shield ? 1 : 0);
+  } else {
+    const ally = me.ally && P_(me.ally);
+    h = `<h2>🤝 التحالفات</h2>`;
+    if (ally) h += `<div class="card">أنت متحالف مع <b>${ally.avatar} ${esc(ally.name)}</b><br>مجموع نقاطكما <bdi dir="ltr">${me.score + ally.score}</bdi></div>
+      <button class="btn fire" ${between ? '' : 'disabled'} onclick="betray()">${betraySure ? 'متأكد؟ اضغط مرة أخرى' : '🗡️ اغدر به واسرق نصف ذهبه'}</button>`;
+    else if (S.players.length < 3) h += `<p>التحالف يحتاج 3 لاعبين على الأقل</p>`;
+    else h += S.players.filter(p => p.id !== me.id && !p.ally).map(p => `<button class="btn ghost" ${between ? '' : 'disabled'} onclick="social('ally','${p.id}');this.textContent='أُرسل الطلب ✓'">اعرض التحالف على ${p.avatar} ${esc(p.name)}</button>`).join('') || '<p>لا يوجد لاعب متاح</p>';
+    const pairs = standings(S).filter(x => x.ids.length === 2 && !x.ids.includes(me.id));
+    if (pairs.length) h += `<h3>تحالفات الخصوم</h3>` + pairs.map(x => `<button class="btn fire" ${me.bombs && between ? '' : 'disabled'} onclick="social('bomb','${x.ids[0]}')">💣 فجّر ${esc(x.name)}</button>`).join('');
+    if (pairs.length && !me.bombs) h += '<small>اشترِ قنبلة من المتجر أولاً</small>';
+    if (!between) h += '<small>التحالف والقنابل بين الأسئلة فقط</small>';
+  }
+  o.innerHTML = `<div class="card stack">${h}<button class="btn ghost" onclick="openPanel(panel)">إغلاق</button></div>`;
+}
+
+// وثيقة التعهد والبصمة
+function pledge() {
+  const serial = 'TF-' + String([...me.id].reduce((a, c) => a * 31 + c.charCodeAt(0) >>> 0, 7) % 100000).padStart(5, '0');
+  return `<div class="doc"><div class="docno">وثيقة رقم ${serial}</div><h2>تعهّد دخول الساحة</h2>
+    <p>هذه لعبة <b>للمرح والتسلية</b>. قد تقوم فيها <b>تحالفات</b> هدفها المصلحة الشخصية وجمع أكبر عدد من النقاط، وقد يقع فيها غدر وقنابل ورصاص… وكله داخل اللعبة فقط.</p>
+    <p>أنا <b class="signer">${esc(me.name)}</b> أوافق على اللعب بروح رياضية، دون زعل.</p>
+    <div class="pad ${stamped ? 'done' : ''}" id="pad">${fingerprint(me.name, stamped ? '#ffc24a' : '#5b6675')}
+      ${stamped ? `<div class="ribbon">${esc(me.name)}</div><div class="seal">مُعتمَد<br>★</div>` : '<div class="scan"></div>'}</div>
+    ${stamped ? '<button class="btn big" onclick="signDone()">أدخل الساحة ⚔️</button>' : '<div class="muted">ضع إصبعك على البصمة واستمر بالضغط</div>'}</div>`;
+}
+function signDone() { unlockAudio(); net.send({ t: 'sign' }); }
+function wirePad() {
+  const pad = $('#pad');
+  if (!pad || stamped) return;
+  pad.onpointerdown = e => { e.preventDefault(); unlockAudio(); pad.classList.add('scanning'); sfx.tick();
+    holdT = setTimeout(() => { stamped = true; navigator.vibrate?.([60, 40, 120]); sfx.good(); key = ''; render(); }, 1600); };
+  pad.onpointerup = pad.onpointerleave = pad.onpointercancel = () => { clearTimeout(holdT); pad.classList.remove('scanning'); };
+  pad.oncontextmenu = e => e.preventDefault();
+}
+function readAloud() {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(S.question.text); u.lang = 'ar-SA'; u.rate = .92; speechSynthesis.speak(u);
+}
+
+function listen() {
+  calm();
+  if (listening) { stopRec(false); return; }
+  heard = ''; alts = []; spoken = ''; recQ = S.qid; listening = true;
+  startRec(); micLabel();
+}
+function startRec() {
+  const r = new SR(), list = isList(), base = spoken;
+  r.lang = 'ar-SA'; r.interimResults = true; r.maxAlternatives = list ? 1 : 5; r.continuous = list;
+  r.onresult = e => {
+    const res = e.results[e.results.length - 1];
+    if (list) { spoken = (base + ' ' + Array.from(e.results, x => x[0].transcript).join(' ')).trim(); heard = spoken; }
+    else { alts = Array.from(res, a => a.transcript); heard = alts[0]; }
+    $('#heard') && ($('#heard').textContent = heard);
+    if (res.isFinal && !list) stopRec(false);
+  };
+  r.onerror = e => {
+    if (e.error === 'no-speech' && list) return;
+    listening = false;
+    const msg = { 'not-allowed': 'اسمح للمتصفح باستخدام المايك، أو اكتب إجابتك', 'no-speech': 'لم أسمعك، اضغط وحاول مجدداً' }[e.error] || 'تعذّر المايك، اكتب إجابتك';
+    $('#heard') && ($('#heard').textContent = msg);
+  };
+  r.onend = () => {
+    // في تحديات القوائم يتوقف المتصفح عند الصمت، فنعيد التشغيل حتى يضغط اللاعب إرسال
+    if (listening && list && recQ === S.qid) return startRec();
+    rec = null; listening = false; micLabel();
+    if (heard && recQ === S.qid) answer(heard, alts);
+  };
+  rec = r; r.start();
+}
+function stopRec(abort) {
+  listening = false;
+  if (!rec) return;
+  if (abort) { heard = ''; recQ = 0; rec.abort(); rec = null; } else rec.stop();
+}
+function micLabel() { const b = $('#mic'); if (b) b.textContent = listening ? '🔴 أسمعك… اضغط للإرسال' : '🎤 اضغط وأجب'; }
+
+function redButton() {
+  if (me.frozen) return `<button class="buzzer frozen" disabled>🥶<br>مجمَّد</button>`;
+  const pos = S.queue.indexOf(M.me);
+  const label = M.buzzed ? (S.phase === 'open' ? 'تم!' : `دورك ${pos + 1}`) : M.canBuzz ? 'أنا!' : '✋';
+  return `<button class="buzzer" ${M.canBuzz && !M.buzzed ? '' : 'disabled'} onpointerdown="buzz()">${label}</button>`;
+}
+const dots = n => '●'.repeat(n) + '○'.repeat(3 - n);
+function header() {
+  const t = S.teams[me.team], list = standings(S), mine = list.find(x => x.ids.includes(me.id));
+  const ally = me.ally && P_(me.ally);
+  return `<div class="top"><button class="btn ghost small" onclick="openPanel('rank')">🏆 ${medal(rankNo(list, mine))} من ${list.length}</button>
+      <button class="btn ghost small" onclick="openPanel('shop')">🛒 المتجر</button>
+      ${S.teams.length ? '' : `<button class="btn ghost small" onclick="openPanel('ally')">🤝 تحالف</button>`}</div>
+    <div class="hud"><span ${t ? `style="color:${t.color}"` : ''}>${me.avatar} ${esc(me.name)}</span><span>⭐ <bdi dir="ltr">${me.score}</bdi></span><span class="gold">🪙 ${me.coins}</span></div>
+    <div class="muted">${ally ? `🤝 مع ${esc(ally.name)} · ` : ''}الأخطاء ${dots(me.strikes)} · 🎯 ${me.bullets}${me.bombs ? ` · 💣 ${me.bombs}` : ''}${me.shield ? ' · 🛡️' : ''}</div>
+    ${(M.requests || []).map(id => P_(id) ? `<div class="card ask"><b>🤝 ${esc(P_(id).name)} يعرض عليك التحالف</b><div class="row">
+      <button class="btn small" onclick="social('allyReply','${id}',true)">أقبل</button><button class="btn ghost small" onclick="social('allyReply','${id}',false)">أرفض</button></div></div>` : '').join('')}`;
+}
+const card = pickable => `<div class="card ${S.golden ? 'golden' : ''}"><div class="tag">${S.golden ? '🌟 سؤال ذهبي مضاعف · ' : ''}${esc(S.question.category)}<button class="say" onclick="readAloud()">🔊</button></div><div class="qtext">${esc(S.question.text)}</div>${stageHtml(S, pickable)}</div>`;
+
+function render() {
+  if (!me) return;
+  const mine = S.turn?.pid === M.me;
+  const k = JSON.stringify([S.phase, S.qid, S.turn, M.buzzed, M.canBuzz, S.queue.indexOf(M.me), me.aids, me.ready, me.score, stamped, M.requests, S.players.map(p => [p.ally, p.coins]), S.note, passing, S.armed, me, S.question?.text, S.stage, code, S.players.map(p => [p.score, p.online, p.name])]);
+  if (k === key) { drawPanel(); return; }
+  key = k;
+  const typed = $('#typed')?.value || '';
+  let h = '';
+  if (!me.signed) {
+    h = pledge();
+  } else if (S.phase === 'lobby') {
+    h = `${header()}<img class="logo-img small" src="/logo.svg" alt=""><button class="btn ready" ${me.ready ? 'disabled' : ''} onclick="ready()">${me.ready ? '✔ مستعد' : 'جاهز'}</button>`;
+  } else if (S.phase === 'countdown') {
+    h = `<div class="count">${clock()}</div>${me.frozen ? '<div class="pill">🥶 أنت مجمَّد في هذا السؤال</div>' : ''}`;
+  } else if (S.phase === 'end') {
+    const list = standings(S), x = list.find(v => v.ids.includes(me.id));
+    h = `<img class="logo-img" src="/logo.svg" alt=""><div class="card"><h1>${medal(rankNo(list, x))}</h1><h1>${rankNo(list, x) === 1 ? 'أنت البطل! 👑' : 'انتهت المعركة'}</h1><h2>${esc(x.name)} · <bdi dir="ltr">${x.score}</bdi></h2></div><button class="btn big" onclick="openPanel('rank')">🏆 إظهار الترتيب</button>`;
+  } else if (S.phase === 'reveal') {
+    h = `${header()}<div class="card"><div>${esc(S.note)}</div><div class="muted">${esc(S.question.text)}</div>${stageHtml(S)}<div class="answer">✅ ${esc(S.answer)}</div>
+        ${me.refilled ? '<b>🎁 استعدت وسائل المساعدة!</b>' : ''}${me.freezeNext ? '<b>🥶 ستكون مجمَّداً في السؤال القادم</b>' : ''}</div>
+      <div class="reacts">${['👏', '😂', '😱', '🔥', '💀'].map(e => `<button onclick="react('${e}')">${e}</button>`).join('')}</div>
+      <button class="btn ready compact" ${me.ready ? 'disabled' : ''} onclick="ready()">${me.ready ? '✔ بانتظار الباقين' : S.n >= S.total ? 'النتائج' : 'جاهز'}</button>`;
+  } else if (S.phase === 'memo') {
+    h = `<div><span class="pill timer" id="clock">${clock()}</span> <b class="pill">👁 احفظ!</b></div>${card()}`;
+  } else if (S.phase === 'turn' && mine) {
+    const others = S.players.filter(p => p.id !== M.me && p.online && !p.tried && !p.frozen && p.id !== me.ally && !(S.teams.length && p.team === me.team));
+    const grid = S.question.kind === 'grid', digits = S.question.kind === 'digits';
+    h = `<div><span class="pill timer" id="clock">${clock()}</span> <b class="pill">دورك!</b></div>${card({ only: S.turn.choices })}`;
+    if (passing) {
+      h += `<div class="card stack"><b>حوّل السؤال إلى:</b>${others.map(p => `<button class="btn" onclick="aid('pass','${p.id}')">${p.avatar} ${esc(p.name)}</button>`).join('')}
+        <button class="btn ghost" onclick="passing=false;key='';render()">رجوع</button></div>`;
+    } else {
+      if (S.turn.choices && !grid) h += `<div class="stack">${S.turn.choices.map((c, i) => `<button class="btn ghost" data-i="${i}">${esc(c)}</button>`).join('')}</div>`;
+      if (grid) h += `<div class="pill">اضغط على المربع الصحيح</div>`;
+      else if (digits) h += keypad();
+      else h += `${SR ? `<button class="btn big" id="mic" onclick="listen()"></button>` : ''}<div class="pill" id="heard">${SR ? (esc(heard) || (isList() ? 'اذكر كل ما تتذكره ثم اضغط إرسال' : 'قل إجابتك بوضوح')) : 'المايك غير متاح في هذا المتصفح، اكتب إجابتك'}</div>
+        <form class="row" id="tf"><input id="typed" placeholder="أو اكتب هنا" autocomplete="off" value="${esc(typed)}"><button class="btn small">إرسال</button></form>`;
+      h += `<div class="aids">
+          <button class="btn ghost" ${me.aids.choices && !isList() ? '' : 'disabled'} onclick="aid('choices')">🔢<br>3 خيارات</button>
+          <button class="btn ghost" ${me.aids.time ? '' : 'disabled'} onclick="aid('time')">⏱<br>+10 ثوانٍ</button>
+          <button class="btn ghost" ${me.aids.pass && others.length ? '' : 'disabled'} onclick="stopRec(true);passing=true;key='';render()">🔁<br>تحويل</button></div>`;
+    }
+  } else {
+    const who = S.turn && S.players.find(p => p.id === S.turn.pid);
+    const canShoot = who && me.bullets > 0 && !me.frozen && !S.shot && who.id !== me.ally && (!S.teams.length || who.team !== me.team);
+    h = `${header()}${card()}<div class="pill">${who ? `🎤 ${esc(who.name)} يجيب الآن` : S.phase === 'open' ? 'اضغط الزر إن عرفت!' : esc(S.note)}</div>${canShoot ? `<button class="btn fire" onclick="shoot()">🎯 رشاش على ${esc(who.name)}</button>` : ''}${redButton()}`;
+  }
+  $('#app').innerHTML = h;
+  micLabel();
+  drawPanel();
+  wirePad();
+  if (underfire) { dodge(); warn(); }
+  document.querySelectorAll('[data-i]').forEach(b => (b.onclick = () => { stopRec(true); answer(S.turn.choices[b.dataset.i]); }));
+  document.querySelectorAll('.cell:not([disabled])').forEach(b => (b.onclick = () => answer('', null, +b.dataset.cell)));
+  $('#tf') && ($('#tf').onsubmit = e => { e.preventDefault(); calm(); stopRec(true); answer($('#typed').value); });
+}
+const clock = () => Math.ceil(Math.max(0, deadline - performance.now()) / 1000);
+setInterval(() => {
+  if (!S) return;
+  const c = clock();
+  if (S.phase === 'countdown' && $('.count')) $('.count').textContent = c || '!';
+  if ($('#clock')) $('#clock').textContent = c;
+  if (c === 0 && S.phase === 'turn' && rec) stopRec(false);
+}, 100);
+</script></body></html>

@@ -1,0 +1,305 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تحدّي العائلة — شاشة التلفاز</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"></head><body>
+<main id="app" class="tv"></main>
+<script src="/common.js"></script>
+<script>
+let key = location.hash.slice(1), pin = "", logos = [], S, qr = "", deadline = 0, last = {}, voice = null, sure = 0;
+if (!key) {
+  try {
+    key = localStorage.quizPin || "";
+  } catch (e) {
+  }
+}
+const CHOICES = {
+  mix: ["المحتوى", [["mix", "أسئلة وتحديات"], ["questions", "أسئلة فقط"], ["challenges", "تحديات فقط"]]],
+  mode: ["طريقة اللعب", [["solo", "فردي (مع تحالفات)"], ["teams", "فرق"]]],
+  teams: ["عدد الفرق", [[2, 2], [3, 3], [4, 4]]],
+  rounds: ["عدد الأسئلة", [[10, 10], [15, 15], [20, 20], [30, 30], [50, 50]]],
+  refill: ["تجديد المساعدات", [[5, "كل 5 نقاط"], [10, "كل 10 نقاط"], [3, "كل 3 نقاط"], [0, "أبداً"]]]
+};
+const cfg = { mix: 0, mode: 0, teams: 0, rounds: 1, refill: 0 };
+const net = connect((n) => n.send({ t: "host", key }), (m) => {
+  if (m.t === "denied") {
+    key = "";
+    pin = "";
+    try {
+      delete localStorage.quizPin;
+    } catch (e) {
+    }
+    return pinScreen(m.tried);
+  }
+  if (m.t === "react") return floatEmoji(m.e, m.name);
+  if (m.t === "fire") return onFire(m);
+  if (m.t === "news") return newsBanner(m);
+  if (m.t === "logos") {
+    logos = m.logos;
+    try {
+      localStorage.quizPin = key;
+    } catch (e) {
+    }
+    return drawLogos();
+  }
+  S = m.state;
+  qr = m.qr;
+  deadline = performance.now() + S.remaining;
+  effects();
+  render();
+});
+const act = (a, extra) => net.send(Object.assign({ a }, extra));
+function pinScreen(wrong) {
+  $("#app").innerHTML = `<img class="logo-img small" src="/logo.svg" alt=""><div class="card pinbox"><h2>${wrong ? "رمز غير صحيح، حاول مجدداً" : "أدخل رمز المقدّم"}</h2>
+    <div class="pill pinshow" dir="ltr" id="pinshow">——</div>
+    <div class="keypad" dir="ltr">${[1, 2, 3, 4, 5, 6, 7, 8, 9, "⌫", 0, "✔"].map((k) => `<button class="btn ghost" data-f="k${k}" onclick="pinKey('${k}')">${k}</button>`).join("")}</div></div>`;
+  refocus("k1");
+}
+function pinKey(k) {
+  if (k === "✔") {
+    key = pin;
+    return net.send({ t: "host", key });
+  }
+  pin = k === "⌫" ? pin.slice(0, -1) : (pin + k).slice(0, 12);
+  $("#pinshow").textContent = pin.replace(/./g, "●") || "——";
+}
+function pickVoice() {
+  const ar = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith("ar"));
+  voice = ar.find((v) => /natural/i.test(v.name) && /SA/i.test(v.lang)) || ar.find((v) => /natural/i.test(v.name)) || ar[0] || null;
+}
+if (window.speechSynthesis) {
+  pickVoice();
+  speechSynthesis.onvoiceschanged = () => {
+    pickVoice();
+    if (S) render();
+  };
+}
+function hush() {
+  if (window.speechSynthesis) speechSynthesis.cancel();
+}
+function say(text) {
+  if (!window.speechSynthesis) return;
+  hush();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ar-SA";
+  if (voice) u.voice = voice;
+  u.rate = 0.92;
+  speechSynthesis.speak(u);
+}
+function effects() {
+  const k = { phase: S.phase, qid: S.qid, turn: S.turn && S.turn.pid, text: S.question && S.question.text };
+  if (S.question && (k.qid !== last.qid || k.text !== last.text) && k.phase !== "reveal") say((S.golden && k.qid !== last.qid ? "سؤال ذهبي! " : "") + S.question.text);
+  if (S.golden && k.qid !== last.qid) {
+    coinRain(40);
+    sfx.coin();
+  }
+  if (k.turn && k.turn !== last.turn) {
+    hush();
+    sfx.buzz();
+  }
+  if (k.phase !== last.phase) {
+    if (k.phase === "wrong") sfx.bad();
+    if (k.phase === "reveal") {
+      if (S.note.indexOf("🪙") >= 0 || S.note.indexOf("الحكم") >= 0) {
+        sfx.good();
+        confetti();
+        coinRain();
+      } else sfx.bad();
+      if (S.question.kind === "q") say("الإجابة الصحيحة هي: " + S.answer);
+    }
+    if (k.phase === "end") {
+      sfx.good();
+      confetti(200);
+      setTimeout(() => {
+        fx.explode(innerWidth * 0.2, innerHeight * 0.3);
+      }, 600);
+      setTimeout(() => fx.explode(innerWidth * 0.8, innerHeight * 0.35), 1200);
+    }
+  }
+  last = k;
+}
+function onFire(m) {
+  barrage(2e3);
+  killfeed(`${esc(m.by)} <b>▸▸▸</b> ${esc(m.to)}`);
+}
+function addLogos(input) {
+  Array.from(input.files).forEach((f) => {
+    const img = new Image(), url = URL.createObjectURL(f);
+    img.onload = () => {
+      const k = Math.min(1, 320 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = img.width * k;
+      c.height = img.height * k;
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      act("logoAdd", { name: f.name.replace(/\.[^.]+$/, ""), data: c.toDataURL("image/png") });
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => alert("تعذّر فتح الصورة: " + f.name);
+    img.src = url;
+  });
+  input.value = "";
+}
+function renameLogo(i) {
+  const n = prompt("اسم الشعار بالعربية (كما سيقوله اللاعبون)", logos[i].name);
+  if (n) act("logoRename", { file: logos[i].file, name: n });
+}
+function drawLogos() {
+  const el = $("#logobox");
+  if (!el) return;
+  el.innerHTML = `<b>شعارات التحدي: ${logos.length}</b> <span class="muted">${logos.length < 8 ? `(يظهر تحدي الشعارات بعد 8 صور)` : "✔ مفعّل"}</span>
+    <div class="thumbs">${logos.map((l, i) => `<figure><img src="${esc(l.img)}" alt=""><figcaption onclick="renameLogo(${i})">${esc(l.name)} ✏️</figcaption><button onclick="act('logoDel',{file:logos[${i}].file})">✕</button></figure>`).join("")}</div>
+    <label class="btn ghost small">➕ أضف صور الشعارات (من الكمبيوتر)<input type="file" accept="image/*" multiple hidden onchange="addLogos(this)"></label>`;
+}
+function killfeed(html) {
+  const d = document.createElement("div");
+  d.className = "killfeed";
+  d.innerHTML = html;
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), 4500);
+}
+const P = (id) => S.players.find((p) => p.id === id);
+const btn = (f, label, onclick, cls = "", extra = "") => `<button class="btn ${cls}" data-f="${f}" onclick="${onclick}" ${extra}>${label}</button>`;
+const value = (k) => CHOICES[k][1][cfg[k]][0];
+const stepLabel = (k) => `<span>${CHOICES[k][0]}</span><b>‹ ${CHOICES[k][1][cfg[k]][1]} ›</b>`;
+function step(k, d) {
+  moved = true;
+  const n = CHOICES[k][1].length;
+  cfg[k] = (cfg[k] + d + n) % n;
+  sfx.tick();
+  $(`[data-f="${k}"]`).innerHTML = stepLabel(k);
+}
+function start() {
+  unlockAudio();
+  say("أهلاً بكم في تحدي العائلة");
+  act("setup", { settings: { mix: value("mix"), mode: value("mode"), teams: value("teams"), rounds: value("rounds"), refill: value("refill") } });
+}
+function reset() {
+  if (Date.now() - sure < 3e3) {
+    sure = 0;
+    return act("reset");
+  }
+  sure = Date.now();
+  render();
+  setTimeout(render, 3100);
+}
+function chip(p, extra = "") {
+  const t = S.teams[p.team], ally = p.ally && P(p.ally);
+  const top = p.score > 0 && p.score === Math.max.apply(null, S.players.map((x) => x.score));
+  return `<div class="chip ${extra}" style="--c:${t ? t.color : "#ffb020"}">${p.signed ? fingerprint(p.name) : ""}<div>${top ? "👑 " : ""}${p.frozen ? "🥶 " : ""}${p.avatar} ${esc(p.name)}
+    <small>⭐ <bdi dir="ltr">${p.score}</bdi> · 🪙 ${p.coins} · 🎯 ${p.bullets}${p.shield ? " · 🛡️" : ""}${p.freezeNext ? " · ❄️" : ""}${p.online ? "" : " · غير متصل"}</small>
+    ${ally ? `<small class="allytag">🤝 ${esc(ally.name)}</small>` : ""}</div></div>`;
+}
+function board() {
+  const teams = S.teams.length ? `<div class="chips">${S.teams.map((t) => `<div class="chip" style="--c:${t.color};font-size:1.3em">${t.name}: <bdi dir="ltr">${t.score}</bdi></div>`).join("")}</div>` : "";
+  const pairs = S.teams.length ? [] : standings(S).filter((x) => x.ids.length === 2);
+  const allies = pairs.length ? `<div class="chips">${pairs.map((x) => `<div class="pill alliance">${x.icon} ${esc(x.name)} = <bdi dir="ltr">${x.score}</bdi></div>`).join("")}</div>` : "";
+  return teams + allies + `<div class="chips">${S.players.map((p) => chip(p, S.phase === "reveal" ? p.ready ? "ok" : "" : S.turn && S.turn.pid === p.id ? "on" : p.tried || p.frozen || !p.online ? "dim" : "")).join("")}</div>`;
+}
+const overrides = () => ["grid", "digits"].indexOf(S.question.kind) >= 0 ? "" : S.wrongs.map((w) => btn("o" + w.pid, `⚖️ احتسب «${esc(w.said)}» صحيحة لـ${esc((P(w.pid) || {}).name)}`, `act('override',{pid:'${w.pid}'})`, "ghost small")).join(" ");
+const clock = () => Math.ceil(Math.max(0, deadline - performance.now()) / 1e3);
+function podium() {
+  const list = standings(S), top = [1, 0, 2].map((i) => list[i]).filter(Boolean);
+  return `<div class="podium">${top.map((x) => {
+    const n = rankNo(list, x);
+    return `<div class="step${n}"><div class="who">${x.icon || ""}<br>${esc(x.name)}</div><div class="col">${medal(n)}<br><bdi dir="ltr">${x.score}</bdi></div></div>`;
+  }).join("")}</div>
+    <div class="chips">${list.slice(3).map((x) => `<div class="pill">${rankNo(list, x)}. ${esc(x.name)} — <bdi dir="ltr">${x.score}</bdi></div>`).join("")}</div>`;
+}
+function render() {
+  const s = S.settings, el = $("#app");
+  const focused = document.activeElement && document.activeElement.getAttribute("data-f");
+  if (S.phase === "setup") {
+    if ($(".form")) return;
+    el.innerHTML = `<img class="logo-img" src="/logo.svg" alt="تحدّي العائلة"><div class="card setup">
+      <div class="form">${Object.keys(CHOICES).map((k) => `<button class="stepper" data-f="${k}" data-step="${k}" onclick="step('${k}',1)">${stepLabel(k)}</button>`).join("")}</div>
+      ${btn("go", "ابدأ ▶", "start()", "big")}<div class="muted">الأسهم للتنقل والتغيير · زر OK للاختيار</div><div id="logobox"></div></div>`;
+    drawLogos();
+    refocus("go");
+    return;
+  }
+  const back = btn("reset", Date.now() - sure < 3e3 ? "اضغط مرة أخرى للتأكيد" : "⚙️ الإعدادات", "reset()", "ghost small");
+  const noVoice = !voice ? '<div class="pill">هذا الجهاز لا يقرأ العربية — اضغطوا 🔊 على الجوال لسماع السؤال</div>' : "";
+  const online = S.players.filter((p) => p.online);
+  let h = "";
+  if (S.phase === "lobby") {
+    const ok = s.mode === "teams" ? new Set(online.map((p) => p.team)).size >= 2 : online.length >= 2;
+    h = `<img class="logo-img small" src="/logo.svg" alt=""><h1 class="title">${S.armed ? "وقّعوا ثم اضغطوا <b>جاهز</b>" : "امسحوا الرمز <b>وادخلوا الساحة</b>"}</h1>${noVoice}
+      ${S.armed ? "" : `<img class="qr" src="${qr}" alt="QR"><div class="pill" dir="ltr">${esc(S.url)}</div>`}
+      <div class="chips">${S.players.map((p) => chip(p, p.ready ? "ok" : "")).join("")}</div>
+      ${S.teams.length ? `<div class="chips">${S.teams.map((t, i) => `<div class="pill" style="color:${t.color}">${t.name}: ${S.players.filter((p) => p.team === i).length}</div>`).join("")}</div>` : ""}
+      <div>${S.armed ? btn("force", "ابدأ دون انتظار الباقين", "act('force')") : btn("arm", "اكتمل اللاعبون — ابدأ", "act('arm')", "big", ok ? "" : "disabled")} ${back}</div>`;
+  } else if (S.phase === "countdown") {
+    h = `<div class="count">${clock()}</div>`;
+  } else if (S.phase === "end") {
+    h = `<h1 class="title">أبطال <b>الساحة</b></h1>${podium()}<div>${btn("again", "معركة جديدة بنفس اللاعبين", "act('again')", "big")} ${back}</div>`;
+  } else {
+    const who = S.turn && P(S.turn.pid);
+    const status = S.phase === "turn" ? `🎤 ${esc(who.name)} يجيب الآن ${S.note ? "· " + esc(S.note) : ""}` : S.phase === "open" ? "🔴 اضغطوا الزر الأحمر!" : S.phase === "memo" ? "👁 ركّزوا جيداً" : esc(S.note);
+    h = `<div class="pill">السؤال ${S.n} من ${S.total} · ${esc(S.question.category)}</div>
+      <div class="card ${S.golden ? "golden" : ""}">${S.golden ? '<div class="tag">🌟 سؤال ذهبي: نقطتان و30 ذهبية</div>' : ""}<div class="qtext">${esc(S.question.text)}</div>${stageHtml(S)}${S.answer ? `<div class="answer">✅ ${esc(S.answer)}</div>` : ""}</div>
+      <h2>${["reveal", "wrong"].indexOf(S.phase) >= 0 ? "" : `<span class="pill timer" id="clock">${clock()}</span> `}<span class="pill">${status}</span></h2>
+      ${S.phase === "reveal" ? `<h2 class="title mini">وقت التحالفات والمتجر… ثم اضغطوا <b>جاهز</b> (${online.filter((p) => p.ready).length}/${online.length})</h2>` : ""}
+      ${board()}
+      <div>${overrides()}</div>
+      <div>${S.phase === "reveal" ? btn("next", S.n >= S.total ? "🏆 النتائج" : "التالي دون انتظار", "act('force')", "small") : btn("skip", "⏭ تخطَّ", "act('skip')", "ghost small")}
+      ${voice ? btn("say", "🔊 أعد القراءة", "say(S.question.text)", "ghost small") : ""} ${back}</div>`;
+  }
+  el.innerHTML = h;
+  refocus(focused);
+}
+const focusables = () => $$("[data-f]").filter((e) => !e.disabled);
+let moved = false, movedPhase = "";
+const PRIMARY = ["go", "arm", "force", "next", "skip", "again"];
+function refocus(f) {
+  const list = focusables(), phase = S && S.phase;
+  if (movedPhase !== phase) moved = false;
+  const by = (k) => list.find((e) => e.getAttribute("data-f") === k);
+  const el = moved && by(f) || by(PRIMARY.find(by)) || by(f) || list[0];
+  if (el) el.focus();
+}
+addEventListener("keydown", (e) => {
+  unlockAudio();
+  if ($("#pinshow") && (/^\d$/.test(e.key) || e.key === "Backspace")) {
+    e.preventDefault();
+    return pinKey(e.key === "Backspace" ? "⌫" : e.key);
+  }
+  const dir = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
+  if (!dir) return;
+  e.preventDefault();
+  const cur = document.activeElement, list = focusables();
+  if (list.indexOf(cur) < 0) return refocus();
+  const k = cur.getAttribute("data-step");
+  if (k && dir[0]) return step(k, dir[0] < 0 ? 1 : -1);
+  const mid = (el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  };
+  const [x, y] = mid(cur);
+  let best = null, score = Infinity;
+  list.forEach((el) => {
+    if (el === cur) return;
+    const [a, b] = mid(el), along = (a - x) * dir[0] + (b - y) * dir[1], across = Math.abs((a - x) * dir[1]) + Math.abs((b - y) * dir[0]);
+    if (along > 5 && along + across * 3 < score) {
+      best = el;
+      score = along + across * 3;
+    }
+  });
+  if (best) {
+    moved = true;
+    movedPhase = S && S.phase;
+    best.focus();
+    best.scrollIntoView({ block: "nearest" });
+    sfx.tick();
+  }
+});
+let lastSec;
+setInterval(() => {
+  if (!S) return;
+  const c = clock();
+  if (S.phase === "countdown") {
+    if (c !== lastSec) {
+      if ($(".count")) $(".count").textContent = c || "!";
+      if (c) sfx.tick();
+      else sfx.go();
+    }
+  } else if ($("#clock")) $("#clock").textContent = c;
+  lastSec = c;
+}, 100);
+</script></body></html>
